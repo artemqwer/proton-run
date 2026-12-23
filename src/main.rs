@@ -17,6 +17,7 @@ const MIME_TYPES: &[&str] = &[
     "application/x-msdownload",
     "application/vnd.microsoft.portable-executable",
     "application/x-msi",
+    "application/x-ms-shortcut",
 ];
 const HELP: &str = "proton-run — Windows applications via Proton, without Steam
 
@@ -284,7 +285,7 @@ fn install_desktop() -> Result<()> {
         fs::rename(temporary, &bin)?;
     }
     let entry = format!(
-        "[Desktop Entry]\nType=Application\nName=Proton Run\nComment=Run Windows applications without Steam\nExec={quoted} run %f\nTerminal=false\nNoDisplay=true\nStartupNotify=false\nIcon=application-x-executable\nMimeType={};\nCategories=Utility;\n",
+        "[Desktop Entry]\nType=Application\nName=Proton Run\nComment=Run Windows applications without Steam\nExec={quoted} run %f\nTerminal=false\nNoDisplay=false\nStartupNotify=true\nIcon=application-x-executable\nMimeType={}\nCategories=Utility;\nKeywords=windows;exe;msi;proton;wine;\n",
         MIME_TYPES.join(";")
     );
     fs::write(applications.join("proton-run.desktop"), entry)?;

@@ -1,0 +1,10 @@
+{
+  "tooltip": "Proton Run — Windows applications",
+  "description": "Open EXE/MSI files from your file manager. This panel checks the backend and imports installed Windows shortcuts.",
+  "doctor": "Check backend",
+  "sync": "Sync shortcuts",
+  "idle": "Ready. No background polling or downloads.",
+  "running": "Working…",
+  "done": "Completed. Backend checks do not verify app compatibility.",
+  "failed": "Failed. Check the details below and whether Proton Run is installed."
+}

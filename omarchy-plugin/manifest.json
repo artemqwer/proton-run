@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "id": "local.proton-run",
+  "name": "Proton Run",
+  "version": "0.1.0",
+  "author": "local",
+  "description": "Manage the local Rust launcher for Windows applications",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "Proton Run",
+    "description": "Check the backend and sync Windows shortcuts",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

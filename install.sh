@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+Usage: ./install.sh [--dry-run] [--yes] [--help]
+
+Install Proton Run and the bundled omarchy-plugin/ on Omarchy.
+  --dry-run  Print the plan only; do not validate, build, install, or write files.
+  --yes      Accept this installer's confirmation (sudo may still prompt).
+  --help     Show this help.
+
+Run as your normal desktop user, never with sudo. Requires omarchy and pacman.
+GPU-specific Vulkan drivers (including any needed 32-bit support) must already
+be configured. This installer does not choose or install GPU drivers.
+EOF
+}
+
+fail() { printf 'Error: %s\n' "$*" >&2; exit 1; }
+dry_run=false
+assume_yes=false
+for arg in "$@"; do
+    case "$arg" in
+        --help|-h) usage; exit 0 ;;
+        --dry-run) dry_run=true ;;
+        --yes) assume_yes=true ;;
+        *) fail "Unknown option: $arg (use --help)" ;;
+    esac
+done
+(( EUID != 0 )) || fail 'Do not run this installer as root or via sudo.'
+: "${HOME:?HOME must be set}"
+repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
+data_home=${XDG_DATA_HOME:-"$HOME/.local/share"}
+[[ "$config_home" = /* && "$data_home" = /* ]] || fail 'XDG config/data paths must be absolute.'
+plugin_source="$repo/omarchy-plugin"
+plugin_parent="$config_home/omarchy/plugins"
+plugin_dest="$plugin_parent/local.proton-run"
+binary="$repo/target/release/proton-run"
+packages=(base-devel umu-launcher xdg-utils desktop-file-utils libnotify)
+# Respect an existing Rust toolchain (including rustup) instead of replacing it.
+if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+    packages+=(rust)
+fi
+for cmd in omarchy omarchy-shell pacman jq; do
+    command -v "$cmd" >/dev/null 2>&1 || fail "Required Omarchy command not found: $cmd"
+done
+[[ -f "$repo/Cargo.toml" && -f "$repo/Cargo.lock" ]] || fail 'Cargo.toml and Cargo.lock must be next to install.sh.'
+if [[ ! -d "$plugin_source" ]]; then
+    if "$dry_run"; then
+        printf 'Warning: %s is missing; actual installation requires it.\n' "$plugin_source" >&2
+    else
+        fail "Missing bundled plugin directory: $plugin_source"
+    fi
+fi
+
+cat <<EOF
+This installation will:
+  * Validate the source plugin with Omarchy before making installation changes.
+  * Download/install packages through omarchy pkg add: ${packages[*]}.
+    Omarchy handles privileges and may ask for your sudo password.
+  * Build the local Rust project with --locked --release in $repo/target.
+  * Install the binary under $data_home/proton-run/bin/proton-run,
+    register desktop entries, and change EXE/MSI MIME defaults for this user.
+  * Copy the entire plugin directory to $plugin_dest.
+    An existing plugin will be backed up under $config_home/omarchy/plugin-backups.
+  * Update the Omarchy bar configuration to enable local.proton-run on the right.
+
+Existing Vulkan drivers appropriate for your GPU are required; none are selected
+here. First application launch may download Proton/runtime components via umu.
+No downloaded scripts are executed by this installer. No files under
+/usr/share/omarchy are edited. Failures stop installation; completed package,
+binary, MIME, and bar changes are not automatically rolled back.
+EOF
+
+run() {
+    printf '  +'
+    printf ' %q' "$@"
+    printf '\n'
+    if ! "$dry_run"; then
+        "$@"
+    fi
+}
+
+if ! "$dry_run" && ! "$assume_yes"; then
+    printf '\nProceed with these changes? [y/N] '
+    answer=''
+    read -r answer || fail 'Confirmation unavailable; use --yes to explicitly consent.'
+    case "$answer" in
+        y|Y|yes|YES) ;;
+        *) printf 'Cancelled; no changes made.\n'; exit 0 ;;
+    esac
+fi
+
+run omarchy plugin validate "$plugin_source"
+run omarchy pkg add "${packages[@]}"
+# Fix both working directory and output directory regardless of the caller's cwd
+# or CARGO_TARGET_DIR. The desktop installer copies this release executable.
+cd -- "$repo"
+run cargo build --locked --release --target-dir "$repo/target"
+run "$binary" install-desktop
+run mkdir -p -- "$plugin_parent"
+if [[ -e "$plugin_dest" || -L "$plugin_dest" ]]; then
+    backup_parent="$config_home/omarchy/plugin-backups"
+    backup="$backup_parent/local.proton-run.backup-$(date -u +%Y%m%dT%H%M%S)-$$"
+    [[ ! -e "$backup" && ! -L "$backup" ]] || fail "Backup already exists: $backup"
+    # Keep backups outside plugin discovery to avoid duplicate manifest IDs.
+    run mkdir -p -- "$backup_parent"
+    run mv -- "$plugin_dest" "$backup"
+fi
+run cp -a -- "$plugin_source" "$plugin_dest"
+run omarchy-shell shell rescanPlugins
+# Discovery is asynchronous; use the same sequence as omarchy plugin add.
+if ! "$dry_run"; then
+    discovered=false
+    for ((attempt = 0; attempt < 40; attempt++)); do
+        if omarchy plugin list --json | jq -e 'any(.[]; .id == "local.proton-run")' >/dev/null; then
+            discovered=true
+            break
+        fi
+        sleep 0.05
+    done
+    "$discovered" || fail 'Plugin discovery timed out. Retry: omarchy-shell shell rescanPlugins; omarchy plugin enable local.proton-run --section right'
+fi
+run omarchy plugin enable local.proton-run --section right
+
+if "$dry_run"; then
+    printf '\nDry run complete; no commands above were executed and no files were changed.\n'
+else
+    printf '\nInstallation complete. Optional diagnostic command:\n  %q doctor\n' "$data_home/proton-run/bin/proton-run"
+    printf 'Run sync-shortcuts only after a Windows prefix exists (normally after first launch).\n'
+fi

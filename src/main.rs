@@ -163,12 +163,9 @@ fn launch_command(
             command.arg(file);
         }
         Kind::Shortcut => {
-            command.args([
-                OsStr::new("start.exe"),
-                OsStr::new("/wait"),
-                OsStr::new("/unix"),
-                file.as_os_str(),
-            ]);
+            // Pass the .lnk path directly; Proton/Wine opens it. Avoids
+            // depending on start.exe being resolvable by umu.
+            command.arg(file);
         }
         Kind::Msi => {
             // Wine's default Z: mapping exposes absolute Unix paths to msiexec.

@@ -1,5 +1,6 @@
 //! Export shortcut filenames, without interpreting their contents.
-//! Common/user menu and Desktop duplicates intentionally remain separate entries.
+//! When the same shortcut name exists in a user's Start Menu and Desktop, the
+//! Start Menu entry is kept to avoid duplicate menu items.
 //! Traversal rejects symlinks at every component below the canonical prefix. As
 //! with other std path-based filesystem operations, concurrent hostile renames
 //! are not prevented; sync assumes the prefix is not being adversarially mutated.
@@ -107,12 +108,32 @@ fn discover(prefix: &Path) -> crate::Result<Vec<PathBuf>> {
             if !user.file_type()?.is_dir() {
                 continue;
             }
-            for suffix in [MENU, "Desktop"] {
-                let relative = Path::new("drive_c/users")
-                    .join(user.file_name())
-                    .join(suffix);
-                if let Some(root) = directory(prefix, &relative)? {
-                    walk(&root, 0, &mut found)?;
+            let mut menu_names = std::collections::BTreeSet::new();
+            let relative = Path::new("drive_c/users").join(user.file_name()).join(MENU);
+            if let Some(root) = directory(prefix, &relative)? {
+                let mut menu = Vec::new();
+                walk(&root, 0, &mut menu)?;
+                for p in &menu {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        menu_names.insert(stem.to_ascii_lowercase());
+                    }
+                }
+                found.extend(menu);
+            }
+            let relative = Path::new("drive_c/users")
+                .join(user.file_name())
+                .join("Desktop");
+            if let Some(root) = directory(prefix, &relative)? {
+                let mut desktop = Vec::new();
+                walk(&root, 0, &mut desktop)?;
+                for p in desktop {
+                    let dominated = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(|s| menu_names.contains(&s.to_ascii_lowercase()));
+                    if !dominated {
+                        found.push(p);
+                    }
                 }
             }
         }
@@ -345,11 +366,12 @@ mod tests {
     }
 
     #[test]
-    fn discovery_skips_symlinks_and_preserves_duplicates() {
+    fn discovery_skips_symlinks_and_dedupes_desktop_vs_menu() {
         let temp = Temp::new();
         temp.file(&format!("{COMMON}/Tools/日本語.LNK"));
         temp.file(&format!("drive_c/users/alice/{MENU}/Tools/日本語.lnk"));
         temp.file("drive_c/users/alice/Desktop/日本語.lnk");
+        temp.file("drive_c/users/alice/Desktop/OnlyDesktop.lnk");
         temp.file("drive_c/users/alice/Desktop/ignored.txt");
         symlink(
             temp.0.join(COMMON),
@@ -366,6 +388,7 @@ mod tests {
             temp.0.join("drive_c/users/bob"),
         )
         .unwrap();
+        // Common + user Start Menu + Desktop-only entry; Desktop duplicate of menu is skipped.
         assert_eq!(discover(&temp.0).unwrap().len(), 3);
         let other = Temp::new();
         fs::create_dir(other.0.join("drive_c")).unwrap();

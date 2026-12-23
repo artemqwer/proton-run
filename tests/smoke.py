@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix="proton-run-test-") as temporary:
             time.sleep(0.05)
     else:
         raise AssertionError("Shortcut worker did not invoke backend")
-    assert payload["args"] == ["start.exe", "/wait", "/unix", str(link)]
+    assert payload["args"] == [str(link)]
     assert payload["prefix"] == str(root / "prefix")
     # Wait for the worker's post-launch sync before removing the source.
     run("wait", link)

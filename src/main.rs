@@ -37,6 +37,7 @@ Environment:
   PROTON_RUN_UMU       Path to umu-run (otherwise searched in PATH)
   PROTON_RUN_PREFIX    Absolute Wine prefix path (default: shared runner prefix)
   PROTON_RUN_GAME_FIXES Set to 1 to enable GE game fixes (may show wait dialogs)
+  PROTON_RUN_NO_SYNC    Set to 1 to skip periodic shortcut import while waiting
   PROTONPATH          Proton version/path understood by umu (default: GE-Proton)
   XDG_DATA_HOME       Application data location
   XDG_STATE_HOME      Logs location
@@ -177,7 +178,11 @@ fn run_wait(file: &Path, extra: &[OsString], prefix: &Path) -> Result<i32> {
     let umu = backend()?;
     fs::create_dir_all(prefix)?;
     let mut child = launch_command(&umu, file, extra, prefix)?.spawn()?;
-    let mut next_sync = std::time::Instant::now();
+    let sync_disabled = env::var_os("PROTON_RUN_NO_SYNC").is_some();
+    // First sync after a short delay so a shortcut created shortly after
+    // launch is still picked up; subsequent syncs are spaced out to reduce
+    // disk load on large prefixes.
+    let mut next_sync = std::time::Instant::now() + std::time::Duration::from_secs(1);
     let mut last_sync_error = String::new();
     let status = loop {
         if let Some(status) = child.try_wait()? {
@@ -185,7 +190,7 @@ fn run_wait(file: &Path, extra: &[OsString], prefix: &Path) -> Result<i32> {
         }
         // Installers may launch a long-lived app before exiting. Do not wait
         // for that app (or every process in the Wine prefix) to import links.
-        if std::time::Instant::now() >= next_sync {
+        if !sync_disabled && std::time::Instant::now() >= next_sync {
             match shortcuts::sync(prefix) {
                 Ok(_) => last_sync_error.clear(),
                 Err(error) => {
@@ -196,7 +201,7 @@ fn run_wait(file: &Path, extra: &[OsString], prefix: &Path) -> Result<i32> {
                     }
                 }
             }
-            next_sync = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            next_sync = std::time::Instant::now() + std::time::Duration::from_secs(10);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     };

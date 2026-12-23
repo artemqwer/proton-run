@@ -87,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="proton-run-test-") as temporary:
     run("sync-shortcuts")
     run("wait", exe, "literal;argument")
     payload = json.loads(capture.read_text())
-    assert payload["args"] == ["start.exe", "/unix", "/wait", str(exe), "literal;argument"]
+    assert payload["args"] == ["wine", "start", "/unix", "/wait", str(exe), "literal;argument"]
     assert payload["cwd"] == str(root)
     assert payload["prefix"] == str(root / "prefix")
     assert payload["proton"] == "GE-Proton"
@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix="proton-run-test-") as temporary:
             time.sleep(0.05)
     else:
         raise AssertionError("Background worker did not invoke backend")
-    assert payload["args"] == ["start.exe", "/unix", "/wait", str(exe)]
+    assert payload["args"] == ["wine", "start", "/unix", "/wait", str(exe)]
     assert list((root / "state/proton-run/logs").glob("*.log"))
     run("install-desktop")
     installed = root / "data/proton-run/bin/proton-run"
@@ -142,7 +142,7 @@ with tempfile.TemporaryDirectory(prefix="proton-run-test-") as temporary:
             time.sleep(0.05)
     else:
         raise AssertionError("Shortcut worker did not invoke backend")
-    assert payload["args"] == ["start.exe", "/wait", "/unix", str(link)]
+    assert payload["args"] == ["wine", "start", "/wait", "/unix", str(link)]
     assert payload["prefix"] == str(root / "prefix")
     # Wait for the worker's post-launch sync before removing the source.
     run("wait", link)

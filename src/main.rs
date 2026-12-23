@@ -134,7 +134,7 @@ fn launch_command(
     file: &Path,
     extra: &[OsString],
     prefix: &Path,
-    wait: bool,
+    _wait: bool,
 ) -> Result<Command> {
     let mut command = Command::new(umu);
     command
@@ -160,25 +160,15 @@ fn launch_command(
         .current_dir(file.parent().ok_or("File has no parent directory")?);
     match kind(file)? {
         Kind::Exe => {
-            // Always go through Wine's start.exe /unix so Proton maps the
-            // file's parent directory to a Windows drive instead of failing
-            // with "unable to use parent for game drive" on /home paths.
-            let mut args = vec![OsStr::new("wine"), OsStr::new("start"), OsStr::new("/unix")];
-            if wait {
-                args.push(OsStr::new("/wait"));
-            }
-            args.push(file.as_os_str());
-            command.args(args);
+            command.arg(file);
         }
         Kind::Shortcut => {
-            let mut args = vec![
-                OsStr::new("wine"),
-                OsStr::new("start"),
+            command.args([
+                OsStr::new("start.exe"),
                 OsStr::new("/wait"),
                 OsStr::new("/unix"),
-            ];
-            args.push(file.as_os_str());
-            command.args(args);
+                file.as_os_str(),
+            ]);
         }
         Kind::Msi => {
             // Wine's default Z: mapping exposes absolute Unix paths to msiexec.
@@ -464,13 +454,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            vec![
-                OsStr::new("wine"),
-                OsStr::new("start"),
-                OsStr::new("/unix"),
-                OsStr::new("/tmp/a b.exe"),
-                OsStr::new("; touch nope")
-            ]
+            vec![OsStr::new("/tmp/a b.exe"), OsStr::new("; touch nope")]
         );
         assert_eq!(command.get_current_dir(), Some(Path::new("/tmp")));
     }

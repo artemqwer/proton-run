@@ -129,7 +129,13 @@ fn prefix() -> Result<PathBuf> {
     Ok(path)
 }
 
-fn launch_command(umu: &Path, file: &Path, extra: &[OsString], prefix: &Path) -> Result<Command> {
+fn launch_command(
+    umu: &Path,
+    file: &Path,
+    extra: &[OsString],
+    prefix: &Path,
+    wait: bool,
+) -> Result<Command> {
     let mut command = Command::new(umu);
     command
         .env("WINEPREFIX", prefix)
@@ -154,7 +160,15 @@ fn launch_command(umu: &Path, file: &Path, extra: &[OsString], prefix: &Path) ->
         .current_dir(file.parent().ok_or("File has no parent directory")?);
     match kind(file)? {
         Kind::Exe => {
-            command.arg(file);
+            // Always go through Wine's start.exe /unix so Proton maps the
+            // file's parent directory to a Windows drive instead of failing
+            // with "unable to use parent for game drive" on /home paths.
+            let mut args = vec![OsStr::new("start.exe"), OsStr::new("/unix")];
+            if wait {
+                args.push(OsStr::new("/wait"));
+            }
+            args.push(file.as_os_str());
+            command.args(args);
         }
         Kind::Shortcut => {
             command.args([
@@ -177,7 +191,7 @@ fn launch_command(umu: &Path, file: &Path, extra: &[OsString], prefix: &Path) ->
 fn run_wait(file: &Path, extra: &[OsString], prefix: &Path) -> Result<i32> {
     let umu = backend()?;
     fs::create_dir_all(prefix)?;
-    let mut child = launch_command(&umu, file, extra, prefix)?.spawn()?;
+    let mut child = launch_command(&umu, file, extra, prefix, true)?.spawn()?;
     let sync_disabled = env::var_os("PROTON_RUN_NO_SYNC").is_some();
     // First sync after a short delay so a shortcut created shortly after
     // launch is still picked up; subsequent syncs are spaced out to reduce
@@ -443,11 +457,17 @@ mod tests {
             Path::new("/tmp/a b.exe"),
             &["; touch nope".into()],
             Path::new("/tmp/prefix"),
+            false,
         )
         .unwrap();
         assert_eq!(
             command.get_args().collect::<Vec<_>>(),
-            vec![OsStr::new("/tmp/a b.exe"), OsStr::new("; touch nope")]
+            vec![
+                OsStr::new("start.exe"),
+                OsStr::new("/unix"),
+                OsStr::new("/tmp/a b.exe"),
+                OsStr::new("; touch nope")
+            ]
         );
         assert_eq!(command.get_current_dir(), Some(Path::new("/tmp")));
     }
@@ -459,6 +479,7 @@ mod tests {
             Path::new("/tmp/my setup.msi"),
             &["/passive".into()],
             Path::new("/tmp/prefix"),
+            false,
         )
         .unwrap();
         assert_eq!(

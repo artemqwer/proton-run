@@ -278,6 +278,47 @@ fn desktop_quote(path: &Path) -> Result<String> {
     Ok(result)
 }
 
+/// Best-effort symlink so `proton-run` is reachable from ~/.local/bin.
+fn link_on_path(bin: &Path) {
+    let Some(user_bin) = home().ok().map(|home| home.join(".local/bin")) else {
+        return;
+    };
+    if let Err(err) = fs::create_dir_all(&user_bin) {
+        eprintln!("Warning: could not create {}: {err}", user_bin.display());
+        return;
+    }
+    let link = user_bin.join("proton-run");
+    let existing = fs::symlink_metadata(&link);
+    let needs_create = match &existing {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if fs::read_link(&link).ok().as_deref() == Some(bin) {
+                false
+            } else {
+                if let Err(err) = fs::remove_file(&link) {
+                    eprintln!("Warning: could not replace {}: {err}", link.display());
+                    return;
+                }
+                true
+            }
+        }
+        Ok(_) => {
+            eprintln!(
+                "Warning: {} already exists and is not a symlink; leaving it alone.",
+                link.display()
+            );
+            false
+        }
+        Err(_) => true,
+    };
+    if !needs_create {
+        return;
+    }
+    match std::os::unix::fs::symlink(bin, &link) {
+        Ok(()) => println!("On PATH: {}", link.display()),
+        Err(err) => eprintln!("Warning: could not create {}: {err}", link.display()),
+    }
+}
+
 fn install_desktop() -> Result<()> {
     let root = data_dir()?;
     let bin = root.join("bin/proton-run");
@@ -292,6 +333,7 @@ fn install_desktop() -> Result<()> {
         fs::set_permissions(&temporary, fs::Permissions::from_mode(0o755))?;
         fs::rename(temporary, &bin)?;
     }
+    link_on_path(&bin);
     let entry = format!(
         "[Desktop Entry]\nType=Application\nName=Proton Run\nComment=Run Windows applications without Steam\nExec={quoted} run %f\nTerminal=false\nNoDisplay=false\nStartupNotify=true\nIcon=application-x-executable\nMimeType={}\nCategories=Utility;\nKeywords=windows;exe;msi;proton;wine;\n",
         MIME_TYPES.join(";")

@@ -96,7 +96,7 @@ cargo build --release
 ./target/release/proton-run install-desktop
 ```
 
-Команда копіює виконуваний файл до `~/.local/share/proton-run/bin/proton-run`, створює `~/.local/share/applications/proton-run.desktop` з `Terminal=false` і призначає його обробником Windows EXE/MSI через `xdg-mime`. Враховується `XDG_DATA_HOME`. Повторний виклик оновлює встановлену копію.
+Команда копіює виконуваний файл до `~/.local/share/proton-run/bin/proton-run`, створює `~/.local/share/applications/proton-run.desktop` з `Terminal=false` і призначає його обробником Windows EXE/MSI через `xdg-mime`. Також робить симлінк `~/.local/bin/proton-run`, щоб команда `proton-run` була доступна з термінала (якщо цей каталог у `PATH`). Враховується `XDG_DATA_HOME`. Повторний виклик оновлює встановлену копію.
 
 **Це змінює поточні асоціації EXE/MSI.** Щоб повернути попередній обробник, вибери його через «Відкрити за допомогою» у файловому менеджері. Для повного видалення інтеграції видали `proton-run.desktop` і встановлений binary; префікс видаляй тільки якщо більше не потрібні інстальовані програми та їхні дані.
 

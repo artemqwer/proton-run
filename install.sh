@@ -29,15 +29,36 @@ for arg in "$@"; do
 done
 (( EUID != 0 )) || fail 'Do not run this installer as root or via sudo.'
 : "${HOME:?HOME must be set}"
-repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 config_home=${XDG_CONFIG_HOME:-"$HOME/.config"}
 data_home=${XDG_DATA_HOME:-"$HOME/.local/share"}
 [[ "$config_home" = /* && "$data_home" = /* ]] || fail 'XDG config/data paths must be absolute.'
+
+self_dir=""
+if [[ -n "${BASH_SOURCE[0]:-}" && "${BASH_SOURCE[0]}" != "bash" && "${BASH_SOURCE[0]}" != "-" ]]; then
+    self_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P 2>/dev/null || true)
+fi
+if [[ -z "$self_dir" || ! -f "$self_dir/Cargo.toml" ]]; then
+    # Bootstrap mode: clone/update repo then run the real installer from it.
+    command -v git >/dev/null 2>&1 || fail "git is required for one-command install (sudo pacman -S --needed git)"
+    src_dir="$data_home/proton-run/src"
+    if [[ -d "$src_dir/.git" ]]; then
+        printf 'Updating source in %s\n' "$src_dir"
+        git -C "$src_dir" pull --ff-only
+    else
+        mkdir -p -- "$(dirname -- "$src_dir")"
+        rm -rf -- "$src_dir"
+        printf 'Cloning proton-run to %s\n' "$src_dir"
+        git clone --depth 1 https://github.com/artemqwer/proton-run.git "$src_dir"
+    fi
+    exec bash "$src_dir/install.sh" "$@"
+fi
+
+repo="$self_dir"
 plugin_source="$repo/omarchy-plugin"
 plugin_parent="$config_home/omarchy/plugins"
 plugin_dest="$plugin_parent/local.proton-run"
 binary="$repo/target/release/proton-run"
-packages=(base-devel umu-launcher xdg-utils desktop-file-utils libnotify icoutils)
+packages=(base-devel umu-launcher xdg-utils desktop-file-utils libnotify icoutils git)
 # Respect an existing Rust toolchain (including rustup) instead of replacing it.
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
     packages+=(rust)
@@ -108,7 +129,13 @@ run() {
 if ! "$dry_run" && ! "$assume_yes"; then
     printf '\nProceed with these changes? [y/N] '
     answer=''
-    read -r answer || fail 'Confirmation unavailable; use --yes to explicitly consent.'
+    if [[ -t 0 ]]; then
+        read -r answer || fail 'Confirmation unavailable; use --yes to explicitly consent.'
+    elif [[ -r /dev/tty ]]; then
+        read -r answer < /dev/tty || fail 'Confirmation unavailable; use --yes to explicitly consent.'
+    else
+        fail 'Confirmation unavailable; use --yes to explicitly consent.'
+    fi
     case "$answer" in
         y|Y|yes|YES) ;;
         *) printf 'Cancelled; no changes made.\n'; exit 0 ;;

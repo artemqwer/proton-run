@@ -16,7 +16,13 @@ Rust-ранер для відкриття Windows `.exe` та `.msi` на Linux 
 
 ## Встановлення (Arch Linux / Omarchy)
 
-Працює на звичайному Arch Linux (потрібен `umu-launcher` з AUR/репозиторіїв) і на Omarchy. З кореня цього проєкту, **від звичайного користувача, без `sudo`**:
+Працює на звичайному Arch Linux / CachyOS (потрібен `umu-launcher`) і на Omarchy. **Одна команда** (звичайний користувач, не sudo):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/artemqwer/proton-run/master/install.sh | bash
+```
+
+Або локально з клонованого репо:
 
 ```sh
 ./install.sh --dry-run  # показати план без змін

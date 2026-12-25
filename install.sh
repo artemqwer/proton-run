@@ -37,23 +37,32 @@ plugin_source="$repo/omarchy-plugin"
 plugin_parent="$config_home/omarchy/plugins"
 plugin_dest="$plugin_parent/local.proton-run"
 binary="$repo/target/release/proton-run"
-packages=(base-devel umu-launcher xdg-utils desktop-file-utils libnotify)
+packages=(base-devel umu-launcher xdg-utils desktop-file-utils libnotify icoutils)
 # Respect an existing Rust toolchain (including rustup) instead of replacing it.
 if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
     packages+=(rust)
 fi
-for cmd in omarchy omarchy-shell pacman jq; do
-    command -v "$cmd" >/dev/null 2>&1 || fail "Required Omarchy command not found: $cmd"
+have_omarchy=true
+for cmd in omarchy omarchy-shell; do
+    command -v "$cmd" >/dev/null 2>&1 || have_omarchy=false
+done
+for cmd in pacman jq; do
+    command -v "$cmd" >/dev/null 2>&1 || fail "Required command not found: $cmd"
 done
 [[ -f "$repo/Cargo.toml" && -f "$repo/Cargo.lock" ]] || fail 'Cargo.toml and Cargo.lock must be next to install.sh.'
 if [[ ! -d "$plugin_source" ]]; then
-    if "$dry_run"; then
-        printf 'Warning: %s is missing; actual installation requires it.\n' "$plugin_source" >&2
+    if "$have_omarchy"; then
+        if "$dry_run"; then
+            printf 'Warning: %s is missing; actual installation requires it.\n' "$plugin_source" >&2
+        else
+            fail "Missing bundled plugin directory: $plugin_source"
+        fi
     else
-        fail "Missing bundled plugin directory: $plugin_source"
+        printf 'Note: omarchy plugin not found; installing runner only (generic Arch mode).\n'
     fi
 fi
 
+if "$have_omarchy"; then
 cat <<EOF
 This installation will:
   * Validate the source plugin with Omarchy before making installation changes.
@@ -72,6 +81,20 @@ No downloaded scripts are executed by this installer. No files under
 /usr/share/omarchy are edited. Failures stop installation; completed package,
 binary, MIME, and bar changes are not automatically rolled back.
 EOF
+else
+cat <<EOF
+This installation will (generic Arch mode):
+  * Install missing packages via sudo pacman -S --needed: ${packages[*]}.
+  * Build the local Rust project with --locked --release in $repo/target.
+  * Install the binary under $data_home/proton-run/bin/proton-run,
+    register desktop entries, and change EXE/MSI MIME defaults for this user.
+
+Existing Vulkan drivers appropriate for your GPU are required; none are selected
+here. First application launch may download Proton/runtime components via umu.
+No downloaded scripts are executed by this installer. Failures stop installation;
+completed package, binary, and MIME changes are not automatically rolled back.
+EOF
+fi
 
 run() {
     printf '  +'
@@ -92,37 +115,49 @@ if ! "$dry_run" && ! "$assume_yes"; then
     esac
 fi
 
-run omarchy plugin validate "$plugin_source"
-run omarchy pkg add "${packages[@]}"
+if "$have_omarchy"; then
+    run omarchy plugin validate "$plugin_source"
+    run omarchy pkg add "${packages[@]}"
+else
+    missing=()
+    for pkg in "${packages[@]}"; do
+        pacman -Qq "$pkg" >/dev/null 2>&1 || missing+=("$pkg")
+    done
+    if (( ${#missing[@]} > 0 )); then
+        run sudo pacman -S --needed --noconfirm "${missing[@]}"
+    fi
+fi
 # Fix both working directory and output directory regardless of the caller's cwd
 # or CARGO_TARGET_DIR. The desktop installer copies this release executable.
 cd -- "$repo"
 run cargo build --locked --release --target-dir "$repo/target"
 run "$binary" install-desktop
-run mkdir -p -- "$plugin_parent"
-if [[ -e "$plugin_dest" || -L "$plugin_dest" ]]; then
-    backup_parent="$config_home/omarchy/plugin-backups"
-    backup="$backup_parent/local.proton-run.backup-$(date -u +%Y%m%dT%H%M%S)-$$"
-    [[ ! -e "$backup" && ! -L "$backup" ]] || fail "Backup already exists: $backup"
-    # Keep backups outside plugin discovery to avoid duplicate manifest IDs.
-    run mkdir -p -- "$backup_parent"
-    run mv -- "$plugin_dest" "$backup"
+if "$have_omarchy"; then
+    run mkdir -p -- "$plugin_parent"
+    if [[ -e "$plugin_dest" || -L "$plugin_dest" ]]; then
+        backup_parent="$config_home/omarchy/plugin-backups"
+        backup="$backup_parent/local.proton-run.backup-$(date -u +%Y%m%dT%H%M%S)-$$"
+        [[ ! -e "$backup" && ! -L "$backup" ]] || fail "Backup already exists: $backup"
+        # Keep backups outside plugin discovery to avoid duplicate manifest IDs.
+        run mkdir -p -- "$backup_parent"
+        run mv -- "$plugin_dest" "$backup"
+    fi
+    run cp -a -- "$plugin_source" "$plugin_dest"
+    run omarchy-shell shell rescanPlugins
+    # Discovery is asynchronous; use the same sequence as omarchy plugin add.
+    if ! "$dry_run"; then
+        discovered=false
+        for ((attempt = 0; attempt < 40; attempt++)); do
+            if omarchy plugin list --json | jq -e 'any(.[]; .id == "local.proton-run")' >/dev/null; then
+                discovered=true
+                break
+            fi
+            sleep 0.05
+        done
+        "$discovered" || fail 'Plugin discovery timed out. Retry: omarchy-shell shell rescanPlugins; omarchy plugin enable local.proton-run --section right'
+    fi
+    run omarchy plugin enable local.proton-run --section right
 fi
-run cp -a -- "$plugin_source" "$plugin_dest"
-run omarchy-shell shell rescanPlugins
-# Discovery is asynchronous; use the same sequence as omarchy plugin add.
-if ! "$dry_run"; then
-    discovered=false
-    for ((attempt = 0; attempt < 40; attempt++)); do
-        if omarchy plugin list --json | jq -e 'any(.[]; .id == "local.proton-run")' >/dev/null; then
-            discovered=true
-            break
-        fi
-        sleep 0.05
-    done
-    "$discovered" || fail 'Plugin discovery timed out. Retry: omarchy-shell shell rescanPlugins; omarchy plugin enable local.proton-run --section right'
-fi
-run omarchy plugin enable local.proton-run --section right
 
 if "$dry_run"; then
     printf '\nDry run complete; no commands above were executed and no files were changed.\n'

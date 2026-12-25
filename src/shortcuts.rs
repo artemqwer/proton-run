@@ -44,7 +44,8 @@ pub(crate) fn sync(prefix: &Path) -> crate::Result<usize> {
         std::env::current_exe()?
     };
     let applications = crate::xdg("XDG_DATA_HOME", ".local/share")?.join("applications");
-    sync_into(&prefix, &binary, &applications)
+    let icon_dir = crate::data_dir()?.join("icons");
+    sync_into(&prefix, &binary, &applications, &icon_dir)
 }
 
 // Check all components, not merely the final Start Menu/Desktop directory.
@@ -200,15 +201,201 @@ fn name_escape(name: &str) -> crate::Result<String> {
     Ok(result)
 }
 
-fn render(prefix: &Path, relative: &Path, link: &Path, binary: &Path) -> crate::Result<String> {
+fn windows_to_unix(prefix: &Path, win: &str) -> Option<PathBuf> {
+    let rest = win
+        .strip_prefix("C:\\")
+        .or_else(|| win.strip_prefix("c:\\"))
+        .or_else(|| win.strip_prefix("C:/"))
+        .or_else(|| win.strip_prefix("c:/"))?;
+    let mut path = prefix.join("drive_c");
+    for part in rest.split(['\\', '/']) {
+        if part.is_empty() || part == "." || part == ".." {
+            continue;
+        }
+        path.push(part);
+    }
+    Some(path)
+}
+
+fn lnk_strings(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 8 <= bytes.len() {
+        let mut s = String::new();
+        let mut j = i;
+        while j + 1 < bytes.len() {
+            let c = u16::from_le_bytes([bytes[j], bytes[j + 1]]);
+            if c == 0 {
+                break;
+            }
+            if ((0x20..=0x7e).contains(&c) || c >= 0x80)
+                && let Some(ch) = char::from_u32(c as u32)
+            {
+                s.push(ch);
+                j += 2;
+                continue;
+            }
+            break;
+        }
+        if s.chars().count() >= 4 && j + 1 < bytes.len() && bytes[j] == 0 && bytes[j + 1] == 0 {
+            out.push(s);
+            i = j + 2;
+        } else {
+            i += 1;
+        }
+    }
+    // also ASCII
+    let mut cur = String::new();
+    for &b in bytes {
+        if (0x20..=0x7e).contains(&b) {
+            cur.push(b as char);
+        } else {
+            if cur.len() >= 4 {
+                out.push(cur.clone());
+            }
+            cur.clear();
+        }
+    }
+    if cur.len() >= 4 {
+        out.push(cur);
+    }
+    out
+}
+
+fn lnk_target(prefix: &Path, lnk: &Path) -> Option<PathBuf> {
+    let bytes = fs::read(lnk).ok()?;
+    let strings = lnk_strings(&bytes);
+    // Prefer explicit exe path
+    for s in &strings {
+        let lower = s.to_ascii_lowercase();
+        if lower.ends_with(".exe")
+            && (s.starts_with("C:\\") || s.starts_with("c:\\"))
+            && let Some(p) = windows_to_unix(prefix, s)
+            && p.is_file()
+        {
+            return Some(p);
+        }
+    }
+    for s in &strings {
+        if (s.starts_with("C:\\") || s.starts_with("c:\\"))
+            && let Some(p) = windows_to_unix(prefix, s)
+            && p.is_file()
+        {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn command_exists(name: &str) -> bool {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).any(|dir| crate::executable(&dir.join(name))))
+        .unwrap_or(false)
+}
+
+fn extract_icon(prefix: &Path, lnk: &Path, icon_dir: &Path) -> Option<PathBuf> {
+    let exe = lnk_target(prefix, lnk)?;
+    let key = super_hash(prefix, &exe);
+    let out = icon_dir.join(format!("{key}.png"));
+    if out.is_file() {
+        return Some(out);
+    }
+    fs::create_dir_all(icon_dir).ok()?;
+
+    if command_exists("wrestool") && command_exists("icotool") {
+        let tmp = icon_dir.join(format!("{key}.tmp.ico"));
+        let status = std::process::Command::new("wrestool")
+            .args(["-x", "-t", "14"])
+            .arg(&exe)
+            .output()
+            .ok()?;
+        if !status.status.success() || status.stdout.is_empty() {
+            return None;
+        }
+        fs::write(&tmp, &status.stdout).ok()?;
+        // pick largest icon by trying to extract all and taking biggest png
+        let tmp_png = icon_dir.join(format!("{key}.tmp.png"));
+        let ok = std::process::Command::new("icotool")
+            .args(["-x", "-o"])
+            .arg(&tmp_png)
+            .arg(&tmp)
+            .status()
+            .ok()?
+            .success();
+        let _ = fs::remove_file(&tmp);
+        // icotool may produce multiple files with _WxH_ naming; find best
+        let mut best: Option<(u64, PathBuf)> = None;
+        if let Ok(entries) = fs::read_dir(icon_dir) {
+            for e in entries.flatten() {
+                let name = e.file_name();
+                let name = name.to_string_lossy();
+                if name.starts_with(&format!("{key}.tmp")) && name.ends_with(".png") {
+                    let size = e.metadata().ok().map(|m| m.len()).unwrap_or(0);
+                    if best.as_ref().map(|(s, _)| size > *s).unwrap_or(true) {
+                        best = Some((size, e.path()));
+                    }
+                }
+            }
+        }
+        if let Some((_, p)) = best {
+            let _ = fs::rename(&p, &out);
+            // cleanup leftovers
+            if let Ok(entries) = fs::read_dir(icon_dir) {
+                for e in entries.flatten() {
+                    let name = e.file_name();
+                    let name = name.to_string_lossy();
+                    if name.starts_with(&format!("{key}.tmp")) {
+                        let _ = fs::remove_file(e.path());
+                    }
+                }
+            }
+            if out.is_file() {
+                return Some(out);
+            }
+        }
+        let _ = fs::remove_file(&tmp_png);
+        if ok && out.is_file() {
+            return Some(out);
+        }
+    }
+    None
+}
+
+fn super_hash(prefix: &Path, path: &Path) -> String {
+    // reuse same FNV-1a idea
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in prefix
+        .as_os_str()
+        .as_bytes()
+        .iter()
+        .copied()
+        .chain(std::iter::once(0))
+        .chain(path.as_os_str().as_bytes().iter().copied())
+    {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn render(
+    prefix: &Path,
+    relative: &Path,
+    link: &Path,
+    binary: &Path,
+    icon: Option<&Path>,
+) -> crate::Result<String> {
     let name = relative
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or("Shortcut name must be UTF-8")?;
+    let icon = icon
+        .and_then(|p| p.to_str())
+        .unwrap_or("application-x-executable");
     Ok(format!(
-        "{}[Desktop Entry]\nType=Application\nName={}\nIcon=application-x-executable\nTerminal=false\nExec={} shortcut {} {}\n",
+        "{}[Desktop Entry]\nType=Application\nName={}\nIcon={}\nTerminal=false\nExec={} shortcut {} {}\n",
         marker(prefix, relative),
         name_escape(name)?,
+        icon,
         crate::desktop_quote(binary)?,
         crate::desktop_quote(prefix)?,
         crate::desktop_quote(link)?
@@ -273,7 +460,12 @@ fn owned_relative(contents: &str, prefix: &Path) -> Option<PathBuf> {
         .then_some(relative)
 }
 
-fn sync_into(prefix: &Path, binary: &Path, applications: &Path) -> crate::Result<usize> {
+fn sync_into(
+    prefix: &Path,
+    binary: &Path,
+    applications: &Path,
+    icon_dir: &Path,
+) -> crate::Result<usize> {
     let mut desired = BTreeMap::new();
     for link in discover(prefix)? {
         let relative = link.strip_prefix(prefix)?;
@@ -281,7 +473,8 @@ fn sync_into(prefix: &Path, binary: &Path, applications: &Path) -> crate::Result
         if canonical != link {
             return Err("Shortcut changed during scan".into());
         }
-        let contents = render(prefix, relative, &canonical, binary)?;
+        let icon = extract_icon(prefix, &canonical, icon_dir);
+        let contents = render(prefix, relative, &canonical, binary, icon.as_deref())?;
         if desired
             .insert(identity(prefix, relative), contents)
             .is_some()
@@ -409,6 +602,7 @@ mod tests {
             relative,
             &prefix.join(relative),
             Path::new("/bin/proton run"),
+            None,
         )
         .unwrap();
         assert!(text.contains("Name=\\s日本語\\\\name\n"));
@@ -430,7 +624,8 @@ mod tests {
                 prefix,
                 Path::new("a\nb.lnk"),
                 Path::new("/a\nb.lnk"),
-                Path::new("/bin/run")
+                Path::new("/bin/run"),
+                None,
             )
             .is_err()
         );
@@ -442,21 +637,30 @@ mod tests {
         let apps = temp.0.join("applications");
         let link = temp.file(&format!("{COMMON}/App.lnk"));
         let bin = Path::new("/bin/proton-run");
-        assert_eq!(sync_into(&temp.0, bin, &apps).unwrap(), 1);
+        assert_eq!(
+            sync_into(&temp.0, bin, &apps, &apps.join("icons")).unwrap(),
+            1
+        );
         let dest = apps.join(identity(&temp.0, link.strip_prefix(&temp.0).unwrap()));
         let modified = fs::metadata(&dest).unwrap().modified().unwrap();
-        assert_eq!(sync_into(&temp.0, bin, &apps).unwrap(), 1);
+        assert_eq!(
+            sync_into(&temp.0, bin, &apps, &apps.join("icons")).unwrap(),
+            1
+        );
         assert_eq!(fs::metadata(&dest).unwrap().modified().unwrap(), modified);
         let other = Path::new("/other-prefix");
         let relative = Path::new("Desktop/Other.lnk");
         let unrelated = apps.join(identity(other, relative));
         fs::write(
             &unrelated,
-            render(other, relative, &other.join(relative), bin).unwrap(),
+            render(other, relative, &other.join(relative), bin, None).unwrap(),
         )
         .unwrap();
         fs::remove_file(&link).unwrap();
-        assert_eq!(sync_into(&temp.0, bin, &apps).unwrap(), 0);
+        assert_eq!(
+            sync_into(&temp.0, bin, &apps, &apps.join("icons")).unwrap(),
+            0
+        );
         assert!(!dest.exists());
         assert!(unrelated.exists());
     }
@@ -467,14 +671,14 @@ mod tests {
         let apps = temp.0.join("applications");
         let link = temp.file(&format!("{COMMON}/App.lnk"));
         let bin = Path::new("/bin/run");
-        sync_into(&temp.0, bin, &apps).unwrap();
+        sync_into(&temp.0, bin, &apps, &apps.join("icons")).unwrap();
         fs::remove_file(link).unwrap();
         let mut deep = temp.0.join(COMMON);
         for _ in 0..=MAX_DEPTH {
             deep.push("nested");
         }
         fs::create_dir_all(deep).unwrap();
-        assert!(sync_into(&temp.0, bin, &apps).is_err());
+        assert!(sync_into(&temp.0, bin, &apps, &apps.join("icons")).is_err());
         assert_eq!(fs::read_dir(&apps).unwrap().count(), 1);
     }
 
@@ -487,7 +691,7 @@ mod tests {
         fs::create_dir(&apps).unwrap();
         let dest = apps.join(identity(&temp.0, Path::new(&relative)));
         fs::write(&dest, "[Desktop Entry]\nExec=never execute this\n").unwrap();
-        assert!(sync_into(&temp.0, Path::new("/bin/run"), &apps).is_err());
+        assert!(sync_into(&temp.0, Path::new("/bin/run"), &apps, &apps.join("icons")).is_err());
         assert_eq!(
             fs::read_to_string(dest).unwrap(),
             "[Desktop Entry]\nExec=never execute this\n"

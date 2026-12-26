@@ -24,6 +24,88 @@ class InstallerTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Unknown option", result.stderr)
 
+    @unittest.skipIf(os.geteuid() == 0, "Installer tests must run as a non-root desktop user")
+    def test_failed_plugin_copy_restores_existing_plugin(self):
+        with tempfile.TemporaryDirectory(prefix="proton installer ") as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+            shutil.copyfile(SOURCE, repo / "install.sh")
+            (repo / "Cargo.toml").write_text("[package]\n")
+            (repo / "Cargo.lock").write_text("version = 4\n")
+            plugin = repo / "omarchy-plugin"
+            plugin.mkdir()
+            (plugin / "manifest.json").write_text('{"id":"local.proton-run"}')
+
+            mocks = root / "mock-bin"
+            mocks.mkdir()
+
+            cp = mocks / "cp"
+            cp.write_text(
+                '#!/bin/sh\n'
+                'if [ "${FAIL_PLUGIN_COPY:-0}" = 1 ]; then exit 99; fi\n'
+                'exec /bin/cp "$@"\n'
+            )
+            cp.chmod(0o755)
+
+            omarchy = mocks / "omarchy"
+            omarchy.write_text(
+                '#!/bin/sh\n'
+                'if [ "$1" = plugin ] && [ "$2" = list ]; then\n'
+                '  printf \'[{"id":"local.proton-run"}]\\n\'\n'
+                'fi\n'
+                'exit 0\n'
+            )
+            omarchy.chmod(0o755)
+
+            shell = mocks / "omarchy-shell"
+            shell.write_text("#!/bin/sh\nexit 0\n")
+            shell.chmod(0o755)
+
+            cargo = mocks / "cargo"
+            cargo.write_text(
+                '#!/bin/sh\n'
+                'target=""\n'
+                'while [ "$#" -gt 0 ]; do\n'
+                '  if [ "$1" = "--target-dir" ]; then target="$2"; shift 2; else shift; fi\n'
+                'done\n'
+                '/bin/mkdir -p "$target/release"\n'
+                'printf \'#!/bin/sh\\nexit 0\\n\' > "$target/release/proton-run"\n'
+                '/bin/chmod 755 "$target/release/proton-run"\n'
+            )
+            cargo.chmod(0o755)
+
+            jq = mocks / "jq"
+            jq.write_text('#!/bin/sh\nexec /usr/bin/jq "$@"\n')
+            jq.chmod(0o755)
+
+            home = root / "home"
+            home.mkdir()
+            config = home / "custom config"
+            destination = config / "omarchy/plugins/local.proton-run"
+            destination.mkdir(parents=True)
+            (destination / "existing").write_text("keep me")
+            env = dict(
+                os.environ,
+                HOME=str(home),
+                XDG_CONFIG_HOME=str(config),
+                XDG_DATA_HOME=str(home / "custom data"),
+                FAIL_PLUGIN_COPY="1",
+                PATH=str(mocks) + os.pathsep + os.defpath,
+            )
+
+            result = subprocess.run(
+                ["bash", str(repo / "install.sh"), "--yes"],
+                cwd=home,
+                env=env,
+                input="",
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn("previous plugin was restored", result.stderr)
+            self.assertEqual((destination / "existing").read_text(), "keep me")
+
     @unittest.skipIf(os.geteuid() == 0, "Dry-run must run as a non-root desktop user")
     def test_dry_run_is_nonmutating(self):
         with tempfile.TemporaryDirectory(prefix="proton installer ") as temporary:

@@ -169,7 +169,22 @@ if "$have_omarchy"; then
         run mkdir -p -- "$backup_parent"
         run mv -- "$plugin_dest" "$backup"
     fi
-    run cp -a -- "$plugin_source" "$plugin_dest"
+    plugin_tmp="$plugin_parent/.local.proton-run.tmp-$$"
+    [[ ! -e "$plugin_tmp" && ! -L "$plugin_tmp" ]] || fail "Temporary plugin path already exists: $plugin_tmp"
+    if ! run cp -a -- "$plugin_source" "$plugin_tmp"; then
+        rm -rf -- "$plugin_tmp"
+        if [[ -n "${backup:-}" ]]; then
+            mv -- "$backup" "$plugin_dest"
+        fi
+        fail "Plugin copy failed; the previous plugin was restored"
+    fi
+    if ! run mv -- "$plugin_tmp" "$plugin_dest"; then
+        rm -rf -- "$plugin_tmp"
+        if [[ -n "${backup:-}" ]]; then
+            mv -- "$backup" "$plugin_dest"
+        fi
+        fail "Plugin installation failed; the previous plugin was restored"
+    fi
     run omarchy-shell shell rescanPlugins
     # Discovery is asynchronous; use the same sequence as omarchy plugin add.
     if ! "$dry_run"; then
